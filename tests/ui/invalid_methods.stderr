@@ -1,67 +1,59 @@
 error: async database methods must return a `Result`
- --> tests/ui/invalid_methods.rs:7:34
+ --> tests/ui/invalid_methods.rs:5:34
   |
-7 |     async fn no_result(&self) -> i32;
+5 |     async fn no_result(&self) -> i32;
   |                                  ^^^
 
 error: async database methods must return a `Result`
- --> tests/ui/invalid_methods.rs:8:14
+ --> tests/ui/invalid_methods.rs:6:14
   |
-8 |     async fn no_output(&self);
+6 |     async fn no_output(&self);
   |              ^^^^^^^^^
 
 error: database methods must be async, or return `impl Stream<Item = Result<T>> + Send`
- --> tests/ui/invalid_methods.rs:9:28
+ --> tests/ui/invalid_methods.rs:7:28
   |
-9 |     fn not_async(&self) -> Result<i32>;
-  |                            ^^^^^^^^^^^
+7 |     fn not_async(&self) -> sporm::Result<i32>;
+  |                            ^^^^^^^^^^^^^^^^^^
 
 error: database methods must take `&self`
-  --> tests/ui/invalid_methods.rs:10:14
-   |
-10 |     async fn no_self(a: i32) -> Result<i32>;
-   |              ^^^^^^^
+ --> tests/ui/invalid_methods.rs:8:14
+  |
+8 |     async fn no_self(a: i32) -> sporm::Result<i32>;
+  |              ^^^^^^^
 
 error: database methods must take `&self`
-  --> tests/ui/invalid_methods.rs:11:14
-   |
-11 |     async fn by_value(self) -> Result<i32>;
-   |              ^^^^^^^^
+ --> tests/ui/invalid_methods.rs:9:14
+  |
+9 |     async fn by_value(self) -> sporm::Result<i32>;
+  |              ^^^^^^^^
 
 error: database methods need simple argument names
-  --> tests/ui/invalid_methods.rs:12:29
+  --> tests/ui/invalid_methods.rs:10:29
    |
-12 |     async fn pattern(&self, (a, b): (i32, i32)) -> Result<i32>;
+10 |     async fn pattern(&self, (a, b): (i32, i32)) -> sporm::Result<i32>;
    |                             ^^^^^^
 
 error: database methods can not have generic types
-  --> tests/ui/invalid_methods.rs:13:22
+  --> tests/ui/invalid_methods.rs:11:22
    |
-13 |     async fn generic<T>(&self, a: T) -> Result<i32>;
+11 |     async fn generic<T>(&self, a: T) -> sporm::Result<i32>;
    |                      ^
 
 error: the name can not be empty
-  --> tests/ui/invalid_methods.rs:14:20
+  --> tests/ui/invalid_methods.rs:12:20
    |
-14 |     #[sporm(name = "")]
+12 |     #[sporm(name = "")]
    |                    ^^
 
 error: expected `name = "..."` or `procedure`
-  --> tests/ui/invalid_methods.rs:16:13
+  --> tests/ui/invalid_methods.rs:14:13
    |
-16 |     #[sporm(function)]
+14 |     #[sporm(function)]
    |             ^^^^^^^^
 
 error: database traits can only have methods
-  --> tests/ui/invalid_methods.rs:18:5
+  --> tests/ui/invalid_methods.rs:16:5
    |
-18 |     type Output;
+16 |     type Output;
    |     ^^^^^^^^^^^^
-
-warning: unused import: `sporm::Result`
- --> tests/ui/invalid_methods.rs:1:5
-  |
-1 | use sporm::Result;
-  |     ^^^^^^^^^^^^^
-  |
-  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
