@@ -1,0 +1,7 @@
+error: name the database of this trait: declare `struct Main;` and use `#[sporm::database(Main)]`
+ --> tests/ui/missing_database.rs:1:1
+  |
+1 | #[sporm::database]
+  | ^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `sporm::database` (in Nightly builds, run with -Z macro-backtrace for more info)

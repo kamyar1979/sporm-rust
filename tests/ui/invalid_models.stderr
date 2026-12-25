@@ -1,0 +1,11 @@
+error: only structs with named fields can be read from rows
+ --> tests/ui/invalid_models.rs:4:8
+  |
+4 | struct Tuple(i32);
+  |        ^^^^^
+
+error: only structs can be read from rows
+ --> tests/ui/invalid_models.rs:7:6
+  |
+7 | enum Choice {
+  |      ^^^^^^

@@ -1,0 +1,38 @@
+[workspace]
+members = ["sporm-macros"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+repository = "https://github.com/kamyar1979/sporm-rust"
+
+[package]
+name = "sporm"
+description = "Stored procedure ORM: call PostgreSQL functions and procedures as Rust trait methods"
+keywords = ["postgres", "orm", "stored-procedure", "database", "sqlx"]
+categories = ["database"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["tls"]
+# Encrypted connections, using rustls
+tls = ["sqlx/tls-rustls"]
+
+[dependencies]
+sporm-macros = { path = "sporm-macros", version = "=0.1.0" }
+async-stream = "0.3.6"
+futures-core = "0.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio"] }
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+trybuild = "1"
