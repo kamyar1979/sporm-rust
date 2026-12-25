@@ -2,6 +2,7 @@
 
 use sporm::Result;
 
+#[derive(sporm::DatabaseName)]
 struct Main;
 
 #[sporm::database(Main)]

@@ -7,7 +7,9 @@ use std::marker::PhantomData;
 
 use sporm::{Database, Result, Transaction};
 
+#[derive(sporm::DatabaseName)]
 struct Shop;
+#[derive(sporm::DatabaseName)]
 struct Billing;
 
 #[sporm::database(Billing)]

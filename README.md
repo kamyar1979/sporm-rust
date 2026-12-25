@@ -1,7 +1,7 @@
 # Sporm
 
-Sporm is a small stored procedure ORM for Rust: call PostgreSQL functions and
-procedures as ordinary trait methods.
+Sporm is a small stored procedure ORM for Rust: call the functions and
+procedures of PostgreSQL, MySQL and MariaDB as ordinary trait methods.
 
 It is the Rust version of [Sporm for .NET](https://github.com/kamyar1979/sporm).
 A macro generates the calls when your code compiles, so there is no reflection
@@ -22,7 +22,7 @@ LANGUAGE SQL AS 'UPDATE users SET name = new_name WHERE id = user_id';
 ```
 
 ```rust,no_run
-use sporm::{Database, FromRow, Result};
+use sporm::{Database, DatabaseName, FromRow, Result};
 
 #[derive(Debug, FromRow)]
 pub struct User {
@@ -32,7 +32,7 @@ pub struct User {
     pub name: Option<String>,
 }
 
-/// The name of the database
+#[derive(DatabaseName)]
 pub struct Main;
 
 #[sporm::database(Main)]
@@ -60,13 +60,16 @@ Create the `Database` once and share it: it is a pool of connections.
 
 ## More Than One Database
 
-Each database has a type as its name, and each trait belongs to one database. The
+Each database has an empty struct as its name, and each trait belongs to one database. The
 name connects the trait to the variable:
 
 ```rust,no_run
-use sporm::{Database, Result};
+use sporm::{Database, DatabaseName, Result};
 
+#[derive(DatabaseName)]
 pub struct Shop;
+
+#[derive(DatabaseName)]
 pub struct Billing;
 
 #[sporm::database(Shop)]
@@ -111,13 +114,50 @@ read from one column. `Vec<u8>` is a `bytea` value, not a list.
 
 `Result` can have your own error type, if it implements `From<sporm::Error>`.
 
+## MySQL and MariaDB
+
+Enable the `mysql` feature, and select the driver on the name of the database.
+Nothing else changes:
+
+```toml
+[dependencies]
+sporm = { version = "0.2", features = ["mysql"] }
+```
+
+```rust,ignore
+#[derive(DatabaseName)]
+#[sporm(driver = MySql)]
+pub struct Shop;
+
+#[sporm::database(Shop)]
+pub trait Products {
+    async fn price_with_tax(&self, price: i64) -> Result<i64>;
+
+    #[sporm(procedure)]
+    async fn find_products(&self, search: &str) -> Result<Vec<Product>>;
+}
+
+let shop = Database::<Shop>::connect("mysql://root:secret@localhost/shop").await?;
+```
+
+MySQL is different from PostgreSQL in some ways:
+
+- Functions return one value. To read rows, call a procedure which selects them.
+- Calls have no parameter names, so the arguments must have the **order** of the
+  parameters. Their names do not matter.
+- Parameters have no default values.
+- `OUT` and `INOUT` parameters can not be read. Select the values instead.
+
+The compiler reports the features which the database does not have.
+
 ## Names
 
-Parameters are sent by name, so the arguments of the method must have the names
+PostgreSQL parameters are sent by name, so the arguments of the method must have the names
 of the parameters of the function. Use `#[sporm(name = "...")]` when a function,
 a parameter or a column has another name:
 
 ```rust
+# #[derive(sporm::DatabaseName)]
 # struct Main;
 #[sporm::database(Main)]
 pub trait Accounting {
@@ -129,12 +169,31 @@ pub trait Accounting {
 Names are quoted, so they must have the exact case of the name in the database.
 PostgreSQL uses lower case for names which were created without quotes.
 
+## Default Values
+
+Mark an `Option` with `#[sporm(default)]` to use the default value of a PostgreSQL
+parameter when it is `None`:
+
+```rust
+# #[derive(sporm::DatabaseName)]
+# struct Main;
+#[sporm::database(Main)]
+pub trait Search {
+    // CREATE FUNCTION search(query text, page_size integer DEFAULT 20) ...
+    async fn search(&self, query: &str, #[sporm(default)] page_size: Option<i32>) -> sporm::Result<Vec<String>>;
+}
+```
+
+Without the attribute, `None` is sent as `NULL`. If you need both, use
+`Option<Option<T>>`: `None` is the default, and `Some(None)` is `NULL`.
+
 ## Transactions
 
 The same traits work on a transaction. It is rolled back if you do not commit it:
 
 ```rust,no_run
 # use sporm::{Database, Result};
+# #[derive(sporm::DatabaseName)]
 # struct Main;
 #[sporm::database(Main)]
 pub trait Bank {
@@ -161,30 +220,37 @@ fails with `Error::TransactionBusy` while another call or stream is running.
 
 ## Procedures
 
-`#[sporm(procedure)]` uses `CALL`. A procedure returns its `INOUT` parameters as a
+`#[sporm(procedure)]` uses `CALL`. A PostgreSQL procedure returns its `INOUT` parameters as a
 row, so you can read them with a struct, a tuple, or a single value. Parameters
 which are only `OUT` are not supported yet.
 
 ## Limits
 
-- Only PostgreSQL, on the Tokio runtime
+- Only PostgreSQL, MySQL and MariaDB, on the Tokio runtime
 - `Vec<T>` always means rows. To read an array, use a struct with an array field
-- Functions with an unnamed parameter can not be called
+- PostgreSQL functions with an unnamed parameter can not be called
 
 Methods with a body are left as they are, so a trait can have its own helpers.
 
 Encrypted connections are enabled by the default `tls` feature.
 
+## Upgrading to 0.2
+
+Database names need a derive: change `struct Main;` to
+`#[derive(sporm::DatabaseName)] struct Main;`.
+
 ## Development
 
 ```sh
-cargo test
+cargo test --all-features
 SPORM_TEST_DATABASE_URL=postgres://postgres:secret@localhost/postgres \
-    cargo test -- --include-ignored
+SPORM_TEST_MYSQL_URL=mysql://root:secret@localhost/mysql \
+    cargo test --all-features -- --include-ignored
 ```
 
 The tests which need a database are ignored by default. They recreate the
-schemas `sporm_test` and `sporm_other`.
+PostgreSQL schemas
+`sporm_test` and `sporm_other`, and the MySQL database `sporm_test`.
 
 ## License
 

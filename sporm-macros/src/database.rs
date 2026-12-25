@@ -7,7 +7,14 @@ use syn::{
     TraitItem, Type, TypeParamBound, parse_quote,
 };
 
-use crate::attributes::Options;
+use crate::attributes::{Options, Target};
+
+/// The kinds of databases, which need different calls.
+#[derive(Clone, Copy)]
+enum Dialect {
+    Postgres,
+    MySql,
+}
 
 /// How to read the result of a call.
 enum Output {
@@ -27,7 +34,8 @@ pub fn expand(attribute: TokenStream, mut item: ItemTrait) -> Result<TokenStream
     if attribute.is_empty() {
         return Err(Error::new(
             Span::call_site(),
-            "name the database of this trait: declare `struct Main;` and use `#[sporm::database(Main)]`",
+            "name the database of this trait: add `#[derive(sporm::DatabaseName)]` to `struct Main;` and use \
+             `#[sporm::database(Main)]`",
         ));
     }
     let database: Type = syn::parse2(attribute)?;
@@ -44,7 +52,7 @@ pub fn expand(attribute: TokenStream, mut item: ItemTrait) -> Result<TokenStream
         let result = match trait_item {
             // Methods with a body are ordinary Rust code.
             TraitItem::Fn(method) if method.default.is_some() => continue,
-            TraitItem::Fn(method) => expand_method(method),
+            TraitItem::Fn(method) => expand_method(method, &database),
             TraitItem::Const(item) if item.default.is_some() => continue,
             other => Err(Error::new_spanned(other, "database traits can only have methods")),
         };
@@ -73,8 +81,8 @@ pub fn expand(attribute: TokenStream, mut item: ItemTrait) -> Result<TokenStream
 }
 
 /// Generates the implementation of a method, and changes its declaration if it is async.
-fn expand_method(method: &mut syn::TraitItemFn) -> Result<TokenStream> {
-    let options = Options::take(&mut method.attrs, true)?;
+fn expand_method(method: &mut syn::TraitItemFn, database: &Type) -> Result<TokenStream> {
+    let options = Options::take(&mut method.attrs, Target::Method)?;
     let signature = &mut method.sig;
 
     if let Some(parameter) = signature.generics.params.iter().find(|p| !matches!(p, GenericParam::Lifetime(_))) {
@@ -86,48 +94,109 @@ fn expand_method(method: &mut syn::TraitItemFn) -> Result<TokenStream> {
     }
 
     let output = Output::parse(signature)?;
+    let driver = quote!(<#database as ::sporm::DatabaseName>::Driver);
+    // The kind of the database is only known by the compiler, so it checks what the kind supports.
+    let mut checks = Vec::new();
+    let mut check = |span: Span, feature: &str, message: &str| {
+        let feature = Ident::new(feature, Span::call_site());
+        checks.push(quote_spanned! {span=>
+            const _: () = ::core::assert!(<#driver as ::sporm::__private::Driver>::#feature, #message);
+        });
+    };
+    if !options.procedure && matches!(output, Output::All(_) | Output::Stream(_)) {
+        check(
+            signature.output.span(),
+            "HAS_ROW_FUNCTIONS",
+            "functions of this database return one value; use `#[sporm(procedure)]` to read rows",
+        );
+    }
 
     // Hygienic, so it can not collide with an argument named `query`.
     let query = Ident::new("query", Span::mixed_site());
     let mut arguments = Vec::new();
     let mut parameters = Vec::new();
+    // For each parameter, whether it has a value. Only used when some of them can be left out.
+    let mut has_value = Vec::new();
+    let mut has_defaults = false;
     for input in signature.inputs.iter_mut() {
         let FnArg::Typed(input) = input else { continue };
-        let options = Options::take(&mut input.attrs, false)?;
+        let options = Options::take(&mut input.attrs, Target::Parameter)?;
         let Pat::Ident(pattern) = &*input.pat else {
             return Err(Error::new_spanned(&input.pat, "database methods need simple argument names"));
         };
+        if let Some(name) = &options.name {
+            check(
+                name.span(),
+                "HAS_NAMED_PARAMETERS",
+                "parameters have no names in the calls of this database, only their order matters",
+            );
+        }
+        if options.default {
+            check(
+                input.pat.span(),
+                "HAS_NAMED_PARAMETERS",
+                "parameters can not use their default value in this database",
+            );
+        }
+        if options.default && generic_argument(&input.ty, "Option").is_none() {
+            return Err(Error::new_spanned(
+                &input.ty,
+                "parameters with a default value must be an `Option`: `None` selects the default",
+            ));
+        }
         parameters.push(match options.name {
             Some(name) => name.value(),
             None => pattern.ident.unraw().to_string(),
         });
         let argument = &pattern.ident;
         // The span makes errors about unsupported types point to the type.
-        arguments.push(quote_spanned!(input.ty.span()=> let #query = #query.bind(#argument);));
+        let span = input.ty.span();
+        if options.default {
+            has_defaults = true;
+            has_value.push(quote!(#argument.is_some()));
+            arguments.push(quote_spanned! {span=>
+                let #query = match #argument {
+                    ::core::option::Option::Some(value) => #query.bind(value),
+                    ::core::option::Option::None => #query,
+                };
+            });
+        } else {
+            has_value.push(quote!(true));
+            arguments.push(quote_spanned!(span=> let #query = #query.bind(#argument);));
+        }
     }
 
     let function = match options.name {
         Some(name) => name.value(),
         None => signature.ident.unraw().to_string(),
     };
-    let sql = sql(&function, &parameters, options.procedure);
+    let new_query = if has_defaults {
+        let start = Dialect::Postgres.start_call(&function, options.procedure);
+        let names = parameters.iter().map(|name| Dialect::Postgres.quote(name));
+        quote!(::sporm::__private::query_with_defaults::<#driver>(#start, &[#((#names, #has_value)),*]))
+    } else {
+        let [postgres, mysql] =
+            [Dialect::Postgres, Dialect::MySql].map(|dialect| dialect.call(&function, &parameters, options.procedure));
+        quote!(<#driver as ::sporm::__private::Driver>::query(#postgres, #mysql))
+    };
 
     let build_query = quote! {
-        let #query = ::sporm::__private::query(#sql);
+        #(#checks)*
+        let #query = #new_query;
         #(#arguments)*
     };
     let run = |function: &str, decode: Option<&Type>| {
         let function = Ident::new(function, Span::call_site());
         let decode = decode.map(|ty| {
             // Finds the best way to read the type: as a row, or else as the value of its first column.
-            let decode = quote_spanned!(ty.span()=> (&&::sporm::__private::Decode::<#ty>::new()).decode(row));
+            let decode = quote_spanned!(ty.span()=> (&&::sporm::__private::Decode::<#ty, #driver>::new()).decode(row));
             quote!(, |row| {
                 #[allow(unused_imports)]
                 use ::sporm::__private::{DecodeRow as _, DecodeValue as _};
                 #decode
             })
         });
-        quote!(::sporm::__private::#function(self, #query #decode))
+        quote!(<#driver as ::sporm::__private::Driver>::#function(self, #query #decode))
     };
     let (call, is_stream) = match &output {
         Output::Nothing => (run("execute", None), false),
@@ -224,20 +293,38 @@ fn is_byte(ty: &Type) -> bool {
     matches!(ty, Type::Path(path) if path.path.is_ident("u8"))
 }
 
-fn quote_name(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+impl Dialect {
+    fn quote(self, name: &str) -> String {
+        let quote = match self {
+            Self::Postgres => '"',
+            Self::MySql => '`',
+        };
+        format!("{quote}{}{quote}", name.replace(quote, &format!("{quote}{quote}")))
+    }
 
-fn sql(function: &str, parameters: &[String], procedure: bool) -> String {
-    let function = function.split('.').map(quote_name).collect::<Vec<_>>().join(".");
-    let parameters = parameters
-        .iter()
-        .enumerate()
-        .map(|(index, name)| format!("{} => ${}", quote_name(name), index + 1))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let command = if procedure { "CALL" } else { "SELECT * FROM" };
-    format!("{command} {function}({parameters})")
+    /// The call up to its parameters.
+    fn start_call(self, function: &str, procedure: bool) -> String {
+        let function = function.split('.').map(|name| self.quote(name)).collect::<Vec<_>>().join(".");
+        let command = match self {
+            _ if procedure => "CALL",
+            Self::Postgres => "SELECT * FROM",
+            Self::MySql => "SELECT",
+        };
+        format!("{command} {function}")
+    }
+
+    fn call(self, function: &str, parameters: &[String], procedure: bool) -> String {
+        let parameters = parameters
+            .iter()
+            .enumerate()
+            .map(|(index, name)| match self {
+                Self::Postgres => format!("{} => ${}", self.quote(name), index + 1),
+                Self::MySql => "?".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}({parameters})", self.start_call(function, procedure))
+    }
 }
 
 #[cfg(test)]
@@ -247,13 +334,17 @@ mod tests {
     #[test]
     fn functions_are_selected_and_procedures_are_called() {
         let parameters = ["a".to_string(), "order".to_string()];
-        assert_eq!(sql("add", &parameters, false), r#"SELECT * FROM "add"("a" => $1, "order" => $2)"#);
-        assert_eq!(sql("accounting.add", &[], true), r#"CALL "accounting"."add"()"#);
+        let postgres = Dialect::Postgres;
+        assert_eq!(postgres.call("add", &parameters, false), r#"SELECT * FROM "add"("a" => $1, "order" => $2)"#);
+        assert_eq!(postgres.call("accounting.add", &[], true), r#"CALL "accounting"."add"()"#);
+        assert_eq!(Dialect::MySql.call("add", &parameters, false), "SELECT `add`(?, ?)");
+        assert_eq!(Dialect::MySql.call("accounting.add", &parameters, true), "CALL `accounting`.`add`(?, ?)");
     }
 
     #[test]
     fn names_are_escaped() {
-        assert_eq!(sql(r#"a"b; drop"#, &[], false), r#"SELECT * FROM "a""b; drop"()"#);
+        assert_eq!(Dialect::Postgres.call(r#"a"b; drop"#, &[], false), r#"SELECT * FROM "a""b; drop"()"#);
+        assert_eq!(Dialect::MySql.call("a`b; drop", &[], false), "SELECT `a``b; drop`()");
     }
 
     #[test]

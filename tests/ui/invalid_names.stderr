@@ -1,0 +1,5 @@
+error: expected `driver = Postgres` or `driver = MySql`
+ --> tests/ui/invalid_names.rs:2:9
+  |
+2 | #[sporm(name = "main")]
+  |         ^^^^

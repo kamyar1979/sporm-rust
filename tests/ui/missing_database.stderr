@@ -1,4 +1,4 @@
-error: name the database of this trait: declare `struct Main;` and use `#[sporm::database(Main)]`
+error: name the database of this trait: add `#[derive(sporm::DatabaseName)]` to `struct Main;` and use `#[sporm::database(Main)]`
  --> tests/ui/missing_database.rs:1:1
   |
 1 | #[sporm::database]

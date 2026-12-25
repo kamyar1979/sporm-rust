@@ -3,7 +3,7 @@ use quote::quote;
 use syn::ext::IdentExt;
 use syn::{Data, DeriveInput, Error, Fields, Result};
 
-use crate::attributes::Options;
+use crate::attributes::{Options, Target};
 
 pub fn expand(item: DeriveInput) -> Result<TokenStream> {
     let name = &item.ident;
@@ -17,11 +17,15 @@ pub fn expand(item: DeriveInput) -> Result<TokenStream> {
         return Err(Error::new_spanned(name, "only structs with named fields can be read from rows"));
     };
 
+    let types = fields.named.iter().map(|field| &field.ty);
+    let bounds = quote! {
+        #(#types: ::sporm::sqlx::Decode<'__row, __Row::Database> + ::sporm::sqlx::Type<__Row::Database>,)*
+    };
     let fields = fields
         .named
         .iter()
         .map(|field| {
-            let options = Options::read(&field.attrs, false)?;
+            let options = Options::read(&field.attrs, Target::Field)?;
             let field = field.ident.as_ref().expect("the field is named");
             let column = match options.name {
                 Some(name) => name.value(),
@@ -33,8 +37,12 @@ pub fn expand(item: DeriveInput) -> Result<TokenStream> {
 
     Ok(quote! {
         #[automatically_derived]
-        impl ::sporm::sqlx::FromRow<'_, ::sporm::sqlx::postgres::PgRow> for #name {
-            fn from_row(row: &::sporm::sqlx::postgres::PgRow) -> ::core::result::Result<Self, ::sporm::sqlx::Error> {
+        impl<'__row, __Row: ::sporm::sqlx::Row> ::sporm::sqlx::FromRow<'__row, __Row> for #name
+        where
+            &'static str: ::sporm::sqlx::ColumnIndex<__Row>,
+            #bounds
+        {
+            fn from_row(row: &'__row __Row) -> ::core::result::Result<Self, ::sporm::sqlx::Error> {
                 ::core::result::Result::Ok(Self { #(#fields),* })
             }
         }

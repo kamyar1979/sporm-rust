@@ -2,7 +2,7 @@
 
 use futures_util::{StreamExt, TryStreamExt};
 use sporm::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sporm::{Database, Error, FromRow, Result, Stream};
+use sporm::{Database, DatabaseName, Error, FromRow, Result, Stream};
 use tokio::sync::OnceCell;
 
 const SCHEMA: &str = r#"
@@ -27,6 +27,10 @@ CREATE FUNCTION add_user(id bigint, username text) RETURNS void LANGUAGE sql AS 
 CREATE FUNCTION fail() RETURNS integer LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''broken spell''; END';
 CREATE PROCEDURE rename_user(user_id bigint, new_name text) LANGUAGE sql AS 'UPDATE users SET name = new_name WHERE id = user_id';
 CREATE PROCEDURE double(INOUT value integer) LANGUAGE plpgsql AS 'BEGIN value := value * 2; END';
+CREATE FUNCTION page(first integer, size integer DEFAULT 10, label text DEFAULT 'none') RETURNS text LANGUAGE sql
+    AS 'SELECT first || ''/'' || size || ''/'' || coalesce(label, ''null'')';
+CREATE PROCEDURE reset_name(user_id bigint, new_name text DEFAULT 'reset') LANGUAGE sql
+    AS 'UPDATE users SET name = new_name WHERE id = user_id';
 DROP SCHEMA IF EXISTS sporm_other CASCADE;
 CREATE SCHEMA sporm_other;
 CREATE FUNCTION sporm_other.add(a integer, b integer) RETURNS integer LANGUAGE sql AS 'SELECT a + b + 1000';
@@ -49,7 +53,9 @@ impl From<Error> for AppError {
     }
 }
 
+#[derive(DatabaseName)]
 struct Main;
+#[derive(DatabaseName)]
 struct Other;
 
 #[sporm::database(Other)]
@@ -94,6 +100,15 @@ trait TestDb {
     #[sporm(procedure)]
     async fn double(&self, value: i32) -> Result<i32>;
 
+    async fn page(
+        &self,
+        first: i32,
+        #[sporm(default)] size: Option<i32>,
+        #[sporm(default)] label: Option<Option<&str>>,
+    ) -> Result<String>;
+    #[sporm(procedure)]
+    async fn reset_name(&self, user_id: i64, #[sporm(default, name = "new_name")] name: Option<String>) -> Result<()>;
+
     async fn add_three(&self, a: i32, b: i32, c: i32) -> Result<i32> {
         self.add(self.add(a, b).await?, c).await
     }
@@ -107,7 +122,7 @@ async fn connect() -> Database<Main> {
 }
 
 /// Each schema is used like a separate database.
-async fn connect_to<Name>(schema: &str) -> Database<Name> {
+async fn connect_to<Name: DatabaseName<Driver = sporm::Postgres>>(schema: &str) -> Database<Name> {
     static SETUP: OnceCell<()> = OnceCell::const_new();
 
     let url = std::env::var("SPORM_TEST_DATABASE_URL").expect("SPORM_TEST_DATABASE_URL is not set");
@@ -217,6 +232,29 @@ async fn procedures() {
     assert_eq!(db.get_user(100).await.unwrap().name.as_deref(), Some("New"));
     db.rename_user(100, None).await.unwrap();
     assert_eq!(db.get_user(100).await.unwrap().name, None);
+}
+
+#[tokio::test]
+#[ignore = "needs a database"]
+async fn default_values() {
+    let db = connect().await;
+    assert_eq!(db.page(1, None, None).await.unwrap(), "1/10/none");
+    assert_eq!(db.page(1, Some(5), None).await.unwrap(), "1/5/none");
+    assert_eq!(db.page(1, None, Some(Some("a"))).await.unwrap(), "1/10/a");
+    // `NULL` is a value, not the default
+    assert_eq!(db.page(1, Some(5), Some(None)).await.unwrap(), "1/5/null");
+
+    db.add_user(300, "default").await.unwrap();
+    db.reset_name(300, None).await.unwrap();
+    assert_eq!(db.get_user(300).await.unwrap().name.as_deref(), Some("reset"));
+    db.reset_name(300, Some("given".into())).await.unwrap();
+    assert_eq!(db.get_user(300).await.unwrap().name.as_deref(), Some("given"));
+}
+
+#[tokio::test]
+async fn urls_of_another_kind_of_database_are_rejected() {
+    let error = Database::<Main>::connect("mysql://localhost/test").await.unwrap_err();
+    assert!(error.to_string().contains("postgres://"), "{error}");
 }
 
 #[tokio::test]

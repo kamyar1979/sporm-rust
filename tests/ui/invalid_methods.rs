@@ -1,3 +1,4 @@
+#[derive(sporm::DatabaseName)]
 struct Main;
 
 #[sporm::database(Main)]
@@ -13,6 +14,7 @@ trait Invalid {
     async fn empty_name(&self) -> sporm::Result<i32>;
     #[sporm(function)]
     async fn unknown_option(&self) -> sporm::Result<i32>;
+    async fn default_without_option(&self, #[sporm(default)] a: i32) -> sporm::Result<i32>;
     type Output;
 }
 

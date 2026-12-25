@@ -1,4 +1,5 @@
 #[test]
 fn diagnostics() {
-    trybuild::TestCases::new().compile_fail("tests/ui/*.rs");
+    let tests = trybuild::TestCases::new();
+    tests.compile_fail("tests/ui/*.rs");
 }

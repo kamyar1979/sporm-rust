@@ -23,12 +23,16 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Start PostgreSQL
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Check without optional features
+        run: cargo check --no-default-features
+      - name: Start the databases
         run: |
+          sudo systemctl start mysql
           sudo systemctl start postgresql
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
       - name: Test
         env:
           SPORM_TEST_DATABASE_URL: postgres://postgres:postgres@localhost/postgres
-        run: cargo test --workspace -- --include-ignored
+          SPORM_TEST_MYSQL_URL: mysql://root:root@localhost/mysql
+        run: cargo test --workspace --all-features -- --include-ignored
